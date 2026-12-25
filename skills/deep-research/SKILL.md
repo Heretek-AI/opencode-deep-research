@@ -21,10 +21,10 @@ Call `deep_research` with:
 
 - `question` (required, string): Specific, self-contained research question.
 - `depth` (optional): `"quick"` | `"standard"` (default) | `"exhaustive"`.
-  - `"quick"`: 3 search angles, up to 6 source fetches, up to 10 verified claims, 3 votes/claim (2 refutations kill).
-  - `"standard"`: 5 search angles, up to 15 source fetches, up to 25 verified claims, 3 votes/claim (2 refutations kill).
-  - `"exhaustive"`: 6 search angles, up to 20 source fetches, up to 35 verified claims, 3 votes/claim (2 refutations kill).
-- `maxFetch` (optional integer, 1–50): Override max fetched sources.
+  - `"quick"`: 3 search angles, soft fetch budget of 6 sources (novel `high`-relevance URLs may still be admitted), up to 10 verified claims, 3 votes/claim (2 refutations kill).
+  - `"standard"`: 5 search angles, soft fetch budget of 15 sources (novel `high`-relevance URLs may still be admitted), up to 25 verified claims, 3 votes/claim (2 refutations kill).
+  - `"exhaustive"`: 6 search angles, soft fetch budget of 20 sources (novel `high`-relevance URLs may still be admitted), up to 35 verified claims, 3 votes/claim (2 refutations kill).
+- `maxFetch` (optional integer, 1–50): Override the soft fetch budget; novel `high`-relevance URLs may still be admitted after the budget is exhausted.
 - `maxVerifyClaims` (optional integer, 1–100): Override max ranked claims sent to adversarial verification.
 - `votesPerClaim` (optional integer, 1–7): Override number of independent verifier votes per claim.
 - `refutationsRequired` (optional integer, 1–7): Override refutations required to kill a claim (must be `<= votesPerClaim`).

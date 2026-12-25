@@ -114,7 +114,7 @@ When `saveReport` is enabled (the default), each completed run is written atomic
 ## Environment Variables
 
 - `OPENCODE_DEEP_RESEARCH_DISABLED`: Set to `1` or `true` to disable plugin setup completely (no agents, skills, tools, or commands registered).
-- `OPENCODE_DEEP_RESEARCH_CONCURRENCY`: Default worker concurrency (`1`–`20`, defaults to `6` when unset or invalid) if `concurrency` is not passed in tool input.
+- `OPENCODE_DEEP_RESEARCH_CONCURRENCY`: Default worker concurrency. Finite numeric values are truncated and clamped to `1`–`20`; unset, empty, or non-finite values fall back to `6`. Used when `concurrency` is not passed in tool input.
 
 ## Requirements & Testing
 

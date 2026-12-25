@@ -264,9 +264,11 @@ function atomicWrite(target: string, content: string, mode = 0o600): void {
   }
 }
 
-function assertArtifactSafeIfPresent(filePath: string): void {
+function assertArtifactSafe(filePath: string): void {
   const st = lstatOrNull(filePath)
-  if (!st) return
+  if (!st) {
+    throw new Error(`run-store: missing artifact: ${filePath}`)
+  }
   if (st.isSymbolicLink()) {
     throw new Error(`run-store: refused symlinked artifact: ${filePath}`)
   }
@@ -294,9 +296,9 @@ function assertArtifactSafeIfPresent(filePath: string): void {
 }
 
 function validateRunArtifacts(paths: SavedResearchRun["paths"]): void {
-  assertArtifactSafeIfPresent(paths.reportMd)
-  assertArtifactSafeIfPresent(paths.reportJson)
-  assertArtifactSafeIfPresent(paths.metaJson)
+  assertArtifactSafe(paths.reportMd)
+  assertArtifactSafe(paths.reportJson)
+  assertArtifactSafe(paths.metaJson)
 }
 
 export function saveResearchRun(options: {

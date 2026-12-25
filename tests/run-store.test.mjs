@@ -232,6 +232,32 @@ test("run-store refuses symlinked directories and hardlinked artifacts (nlink > 
   })
 })
 
+test("resolveResearchRun and listResearchRuns reject runs with missing artifacts", async () => {
+  await withTempXdg(async () => {
+    const output = sampleOutput()
+    const saved = saveResearchRun({
+      result: output,
+      markdown: renderMarkdownReport(output),
+      meta: {
+        question: output.question,
+        createdAt: "2026-12-25T20:00:00.000Z",
+        depth: "quick",
+        config: {},
+      },
+    })
+
+    assert.equal(resolveResearchRun(saved.runId).runId, saved.runId)
+
+    rmSync(saved.paths.metaJson)
+    assert.throws(() => resolveResearchRun(saved.runId), /missing artifact/)
+    assert.deepEqual(listResearchRuns(), [])
+
+    rmSync(saved.paths.reportJson)
+    assert.throws(() => resolveResearchRun(saved.runId), /missing artifact/)
+    assert.deepEqual(listResearchRuns(), [])
+  })
+})
+
 test("renderMarkdownReport sanitizes LLM/web strings, escapes table pipes, filters non-HTTP(S) links, and renders salvage/error", () => {
   const malicious = {
     question: "Why\n### Forged Heading | pipe?",
@@ -359,4 +385,32 @@ test("renderMarkdownReport does not double-escape brackets in source link labels
   })
   assert.ok(md.includes("[Paper \\[1](https://example.com/p)"))
   assert.equal(md.includes("\\\\["), false)
+})
+
+test("renderMarkdownReport escapes backslashes before brackets so link labels cannot be injected", () => {
+  const md = renderMarkdownReport({
+    question: "Q",
+    summary: "S",
+    findings: [],
+    caveats: "",
+    openQuestions: [],
+    refuted: [],
+    unverified: [],
+    sources: [
+      {
+        url: "https://source.example",
+        title: "Paper\\](https://evil.example) ignored [",
+        angle: "A",
+        sourceQuality: "primary",
+        claimsCount: 1,
+      },
+    ],
+    stats: sampleOutput().stats,
+  })
+  const line = md.split("\n").find((l) => l.includes("source.example"))
+  assert.ok(line, "expected a source row in the rendered report")
+  assert.ok(
+    line.includes(String.raw`[Paper\\\](https://evil.example) ignored \[](https://source.example/)`),
+    `unexpected link label escaping: ${line}`,
+  )
 })

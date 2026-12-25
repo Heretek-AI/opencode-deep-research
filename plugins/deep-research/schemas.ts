@@ -538,52 +538,21 @@ export function extractJsonFromText(
     }
   }
 
-  // Scan for balanced JSON values starting at each `{`/`[`. Prose such as
+  // Single-pass stack scan for balanced JSON candidates. Prose such as
   // citations ("See [1]") or an unclosed bracket ("Note [fig 1: {...}") must
-  // not mask a real JSON object later in the response, so collect every
-  // candidate and prefer object candidates over standalone arrays.
-  let firstObject: unknown
-  let foundObject = false
-  let firstArray: unknown
-  let foundArray = false
-
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]
-    if (ch !== "{" && ch !== "[") continue
-
-    const candidate = parseBalancedJsonAt(trimmed, i)
-    if (!candidate) continue
-    if (ch === "{" && !foundObject) {
-      firstObject = candidate.value
-      foundObject = true
-    } else if (ch === "[" && !foundArray) {
-      firstArray = candidate.value
-      foundArray = true
-    }
-    if (foundObject && foundArray) break
-    i = candidate.end - 1
-  }
-
-  if (foundObject) {
-    return { ok: true, value: firstObject }
-  }
-  if (foundArray) {
-    return { ok: true, value: firstArray }
-  }
-
-  return { ok: false, error: "No valid JSON object or array found in text." }
-}
-
-function parseBalancedJsonAt(
-  text: string,
-  start: number,
-): { value: unknown; end: number } | null {
-  let depth = 0
+  // not mask a real JSON object later in the response, while long runs of
+  // unmatched brackets stay linear-time. Prefer top-level object candidates,
+  // then top-level arrays, then candidates nested inside unclosed brackets.
+  type Candidate = { start: number; value: unknown }
+  const stack: Array<{ ch: "{" | "["; start: number }> = []
+  const nested: Array<{ ch: "{" | "["; start: number; end: number }> = []
+  let topObject: Candidate | undefined
+  let topArray: Candidate | undefined
   let inString = false
   let escaped = false
 
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]
     if (inString) {
       if (escaped) {
         escaped = false
@@ -601,22 +570,65 @@ function parseBalancedJsonAt(
     }
 
     if (ch === "{" || ch === "[") {
-      depth++
-    } else if (ch === "}" || ch === "]") {
-      if (depth === 0) return null
-      depth--
-      if (depth === 0) {
-        const slice = text.slice(start, i + 1)
+      stack.push({ ch, start: i })
+      continue
+    }
+
+    if (ch === "}" || ch === "]") {
+      const expected = ch === "}" ? "{" : "["
+      if (stack.length === 0 || stack[stack.length - 1].ch !== expected) continue
+      const entry = stack.pop()
+      if (!entry) continue
+      if (stack.length === 0) {
         try {
-          return { value: JSON.parse(slice), end: i + 1 }
+          const value = JSON.parse(trimmed.slice(entry.start, i + 1))
+          if (entry.ch === "{") {
+            if (!topObject || entry.start < topObject.start) {
+              topObject = { start: entry.start, value }
+            }
+          } else if (!topArray || entry.start < topArray.start) {
+            topArray = { start: entry.start, value }
+          }
         } catch {
-          return null
+          // Not valid JSON; keep scanning for other candidates.
         }
+      } else {
+        nested.push({ ch: entry.ch, start: entry.start, end: i + 1 })
       }
     }
   }
 
-  return null
+  if (topObject) {
+    return { ok: true, value: topObject.value }
+  }
+  if (topArray) {
+    return { ok: true, value: topArray.value }
+  }
+
+  if (nested.length > 0) {
+    nested.sort((a, b) => a.start - b.start)
+    let nestedArray: unknown
+    let foundNestedArray = false
+    for (const candidate of nested) {
+      try {
+        const value = JSON.parse(trimmed.slice(candidate.start, candidate.end))
+        if (candidate.ch === "{") {
+          return { ok: true, value }
+        }
+        if (!foundNestedArray) {
+          nestedArray = value
+          foundNestedArray = true
+        }
+      } catch {
+        // Keep trying other nested candidates.
+      }
+    }
+    if (foundNestedArray) {
+      return { ok: true, value: nestedArray }
+    }
+  }
+
+  return { ok: false, error: "No valid JSON object or array found in text." }
 }
 
 function assertSupportedKeywordsAndMeta(schema: SchemaNode, path: Array<string | number>): void {

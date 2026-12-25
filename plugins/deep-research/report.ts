@@ -13,12 +13,16 @@ export type ReportMeta = {
   durationMs?: number
 }
 
+function escapeBackslashes(value: string): string {
+  return value.replaceAll("\\", "\\\\")
+}
+
 function escapePipes(value: string): string {
   return value.replaceAll("|", "\\|")
 }
 
 function safeText(value: unknown): string {
-  return escapeBracketLabel(escapePipes(webText(value)))
+  return escapeBracketLabel(escapePipes(escapeBackslashes(webText(value))))
 }
 
 function escapeBracketLabel(value: string): string {

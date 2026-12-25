@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { performance } from "node:perf_hooks"
 import test from "node:test"
 import {
   EXTRACT_SCHEMA,
@@ -172,6 +173,21 @@ test("extractJsonFromText ignores prose bracket runs and recovers a trailing JSO
     ok: true,
     value: [1, 2],
   })
+})
+
+test("extractJsonFromText scans long malformed bracket runs in linear time", () => {
+  const malformed = "[".repeat(16000) + ' {"angles":[{"label":"a","query":"q"}]}'
+  const started = performance.now()
+  const result = extractJsonFromText(malformed)
+  const elapsedMs = performance.now() - started
+  assert.deepEqual(result, {
+    ok: true,
+    value: { angles: [{ label: "a", query: "q" }] },
+  })
+  assert.ok(
+    elapsedMs < 250,
+    `expected linear-time extraction (<250ms), took ${elapsedMs.toFixed(1)}ms`,
+  )
 })
 
 test("strictInput implements Standard Schema, guardRepairPass, unknown-key rejection, and schema checks", () => {
