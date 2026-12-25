@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "deep-research",
+  "version": "0.1.0",
+  "description": "Multi-phase adversarial deep web research workflow plugin for OpenCode v2.",
+  "author": {
+    "name": "Heretek AI"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/Heretek-AI/opencode-deep-research",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-v2",
+    "deep-research",
+    "research",
+    "websearch",
+    "verification"
+  ]
+}

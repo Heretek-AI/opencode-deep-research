@@ -1,0 +1,55 @@
+{
+  "name": "@heretek-ai/opencode-deep-research",
+  "version": "0.1.0",
+  "description": "Multi-phase adversarial deep web research workflow plugin for OpenCode v2 — decomposes questions into search angles, streams deduped web fetches, runs 3-vote adversarial claim verification, and synthesizes cited reports.",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-v2",
+    "deep-research",
+    "research",
+    "websearch",
+    "verification",
+    "adversarial"
+  ],
+  "license": "MIT",
+  "author": "Heretek AI",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Heretek-AI/opencode-deep-research.git"
+  },
+  "homepage": "https://github.com/Heretek-AI/opencode-deep-research#readme",
+  "bugs": {
+    "url": "https://github.com/Heretek-AI/opencode-deep-research/issues"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./plugins/deep-research/index.ts"
+  },
+  "main": "./plugins/deep-research/index.ts",
+  "files": [
+    "plugins",
+    "skills",
+    "plugin.json",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:unit": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@opencode/plugin": "^2.6"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
