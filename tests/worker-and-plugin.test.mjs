@@ -1,5 +1,13 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -7,7 +15,10 @@ import plugin, {
   checkOpencodeVersion,
   loadSkillDefinition,
   parseSkillMarkdown,
+  persistenceRemediation,
+  renderSavedArtifactsSection,
 } from "../plugins/deep-research/index.ts"
+import { RunStoreError } from "../plugins/deep-research/run-store.ts"
 import { SCOPE_SCHEMA, VERDICT_SCHEMA } from "../plugins/deep-research/schemas.ts"
 import {
   createOpenCodeWorkerRunner,
@@ -82,6 +93,15 @@ function createMockSessionHarness(responder) {
   }
 
   return { ctx, calls, sessions }
+}
+
+function extractArtifactPath(content, field) {
+  const prefix = `- **${field}:** `
+  const line = content.split("\n").find((l) => l.startsWith(prefix))
+  assert.ok(line, `expected ${field} line`)
+  const raw = line.slice(prefix.length)
+  const match = /^(`+)(?: |)([\s\S]*?)(?: |)\1$/.exec(raw)
+  return match ? match[2] : raw
 }
 
 test("parseModelRef parses valid provider/model strings and objects and rejects invalid refs", () => {
@@ -491,11 +511,12 @@ test("plugin setup registers agents (replacing permissions), skill, deep_researc
   const commands = new Map()
   const commandPrompts = []
 
-  const tmpRoot = mkdtempSync(join(tmpdir(), "deep-research-plugin-test-"))
+  const tmpRoot = realpathSync(mkdtempSync(join(tmpdir(), "deep-research-plugin-test-")))
   const workspaceDir = join(tmpRoot, "repo")
   mkdirSync(workspaceDir, { recursive: true })
   const xdgDir = join(tmpRoot, "xdg")
   const prevXdg = process.env.XDG_DATA_HOME
+  const prevAllowInsideRepo = process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
 
   const { ctx, calls } = createMockSessionHarness({
     callerSession: {
@@ -728,15 +749,85 @@ test("plugin setup registers agents (replacing permissions), skill, deep_researc
     assert.deepEqual(Object.keys(res), ["content"])
     assert.match(res.content, /Protocol X provides linearizable reads/)
     assert.match(res.content, /Saved Artifacts/)
+    assert.match(res.content, /\*\*Persisted:\*\* yes/)
     assert.ok(progressEvents.some((e) => e.phase === "Scope"))
     assert.ok(progressEvents.some((e) => e.phase === "Verify"))
     assert.ok(progressEvents.some((e) => e.phase === "Synthesize"))
 
-    const reportPathMatch = res.content.match(/\*\*Report Markdown:\*\* (.+)/)
-    assert.ok(reportPathMatch)
-    const reportPath = reportPathMatch[1].trim()
+    const reportPath = extractArtifactPath(res.content, "Report Markdown")
     assert.equal(existsSync(reportPath), true)
     assert.match(readFileSync(reportPath, "utf8"), /# Deep Research Report/)
+
+    // Persistence refusal reports a structured failing outcome with remediation
+    delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
+    mkdirSync(join(workspaceDir, ".git"), { recursive: true })
+    const insideWorkspaceXdg = join(workspaceDir, "xdg")
+    process.env.XDG_DATA_HOME = insideWorkspaceXdg
+    const refusedRes = await tool.execute(
+      { question: "How does Protocol X work?", depth: "quick" },
+      { sessionID: "root-session-1" },
+    )
+    assert.deepEqual(Object.keys(refusedRes), ["content"])
+    assert.match(refusedRes.content, /Protocol X provides linearizable reads/)
+    assert.match(refusedRes.content, /## Saved Artifacts/)
+    assert.match(refusedRes.content, /\*\*Persisted:\*\* no/)
+    assert.match(refusedRes.content, /\*\*Reason:\*\*.*inside the target repository/)
+    assert.ok(
+      refusedRes.content.includes(
+        `- **Attempted Data Directory:** \`${join(
+          realpathSync(workspaceDir),
+          "xdg",
+          "opencode",
+          "deep-research",
+        )}\``,
+      ),
+    )
+    assert.ok(
+      refusedRes.content.includes(
+        `- **Repository Root:** \`${realpathSync(workspaceDir)}\``,
+      ),
+    )
+    assert.match(
+      refusedRes.content,
+      /\*\*Remediation:\*\*.*XDG_DATA_HOME.*OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO=1/,
+    )
+    assert.doesNotMatch(refusedRes.content, /Could not persist/)
+    assert.equal(existsSync(insideWorkspaceXdg), false)
+
+    // Explicit env override allows persistence inside the repository
+    process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = "1"
+    const overrideRes = await tool.execute(
+      { question: "How does Protocol X work?", depth: "quick" },
+      { sessionID: "root-session-1" },
+    )
+    assert.match(overrideRes.content, /\*\*Persisted:\*\* yes/)
+    const overridePath = extractArtifactPath(overrideRes.content, "Report Markdown")
+    assert.equal(existsSync(overridePath), true)
+    assert.ok(
+      overridePath.startsWith(
+        join(insideWorkspaceXdg, "opencode", "deep-research", "runs"),
+      ),
+    )
+
+    // Non-repository persistence failures use the same structured section
+    if (prevAllowInsideRepo === undefined) delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
+    else process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = prevAllowInsideRepo
+    const symlinkTarget = join(tmpRoot, "symlink-target")
+    const poisonedXdg = join(tmpRoot, "poisoned-xdg")
+    mkdirSync(symlinkTarget, { recursive: true })
+    mkdirSync(poisonedXdg, { recursive: true })
+    symlinkSync(symlinkTarget, join(poisonedXdg, "opencode"))
+    process.env.XDG_DATA_HOME = poisonedXdg
+    const symlinkRefusedRes = await tool.execute(
+      { question: "How does Protocol X work?", depth: "quick" },
+      { sessionID: "root-session-1" },
+    )
+    assert.match(symlinkRefusedRes.content, /## Saved Artifacts/)
+    assert.match(symlinkRefusedRes.content, /\*\*Persisted:\*\* no/)
+    assert.match(symlinkRefusedRes.content, /\*\*Reason:\*\*.*symlink/)
+    assert.match(symlinkRefusedRes.content, /\*\*Remediation:\*\*.*XDG_DATA_HOME/)
+    assert.doesNotMatch(symlinkRefusedRes.content, /\*\*Attempted Data Directory:\*\*/)
+    process.env.XDG_DATA_HOME = xdgDir
 
     // saveReport: false skips persistence
     const noSaveRes = await tool.execute(
@@ -765,6 +856,58 @@ test("plugin setup registers agents (replacing permissions), skill, deep_researc
   } finally {
     if (prevXdg === undefined) delete process.env.XDG_DATA_HOME
     else process.env.XDG_DATA_HOME = prevXdg
+    if (prevAllowInsideRepo === undefined) delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
+    else process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = prevAllowInsideRepo
     rmSync(tmpRoot, { recursive: true, force: true })
   }
+})
+
+test("renderSavedArtifactsSection preserves filesystem characters in paths and keeps output Markdown-safe", () => {
+  const oddPath = `/tmp/research"notes \u201csmart\u201d \u0060tick\u0060\n## Injected`
+  const saved = renderSavedArtifactsSection({
+    status: "saved",
+    saved: {
+      runId: "20261226-000000-abcd",
+      runDir: oddPath,
+      paths: {
+        reportMd: `${oddPath}/REPORT.md`,
+        reportJson: `${oddPath}/report.json`,
+        metaJson: `${oddPath}/meta.json`,
+      },
+    },
+  })
+
+  assert.ok(saved.includes('research"notes'))
+  assert.ok(saved.includes("\u201csmart\u201d"))
+  assert.ok(saved.includes("\u0060tick\u0060"))
+  assert.ok(saved.includes("\\u000a## Injected"))
+  assert.equal(saved.split("\n").some((line) => line.startsWith("## Injected")), false)
+  assert.equal(extractArtifactPath(saved, "Run Directory"), oddPath.replaceAll("\n", "\\u000a"))
+
+  const refusal = new RunStoreError(
+    `run-store: refused data directory "${oddPath}" located inside the target repository "${oddPath}"`,
+    {
+      code: "DATA_DIR_INSIDE_REPO",
+      dataDir: oddPath,
+      repositoryRoot: oddPath,
+      sessionDir: oddPath,
+    },
+  )
+  const failed = renderSavedArtifactsSection({
+    status: "failed",
+    reason: refusal.message,
+    remediation: persistenceRemediation(refusal),
+    dataDir: oddPath,
+    repositoryRoot: oddPath,
+  })
+
+  assert.ok(failed.includes('research"notes'))
+  assert.ok(failed.includes("\u201csmart\u201d"))
+  assert.ok(failed.includes("\u0060tick\u0060"))
+  assert.ok(failed.includes("\\u000a## Injected"))
+  assert.equal(failed.split("\n").some((line) => line.startsWith("## Injected")), false)
+  assert.match(
+    failed,
+    /\*\*Remediation:\*\*.*outside \u0060\u0060.*research"notes.*## Injected.*\u0060\u0060.*OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO=1/,
+  )
 })

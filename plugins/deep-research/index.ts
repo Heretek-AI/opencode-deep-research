@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { DEPTH_PRESETS, runDeepResearch, type DepthPresetName } from "./engine.ts"
 import { renderMarkdownReport } from "./report.ts"
-import { saveResearchRun } from "./run-store.ts"
+import {
+  ALLOW_INSIDE_REPO_ENV,
+  RunStoreError,
+  saveResearchRun,
+  type SavedResearchRun,
+} from "./run-store.ts"
 import { DEFAULT_CONCURRENCY, webText } from "./sanitize.ts"
 import { strictInput, type ModelRef } from "./schemas.ts"
 import {
@@ -78,7 +83,7 @@ export const DEEP_RESEARCH_INPUT_SCHEMA = {
     saveReport: {
       type: "boolean",
       description:
-        "Persist REPORT.md, report.json, and meta.json under XDG data dir (default: true).",
+        "Persist REPORT.md, report.json, and meta.json under XDG data dir (default: true). Persistence failures are reported under '## Saved Artifacts' with 'Persisted: no'.",
     },
     keepSessions: {
       type: "boolean",
@@ -292,6 +297,85 @@ function resolveDepth(raw: unknown): DepthPresetName {
   return "standard"
 }
 
+export type SavedArtifactsOutcome =
+  | { status: "saved"; saved: SavedResearchRun }
+  | {
+      status: "failed"
+      reason: string
+      remediation: string
+      dataDir?: string
+      repositoryRoot?: string
+    }
+
+function formatMarkdownLiteral(value: string): string {
+  let start = 0
+  while (start < value.length && value[start] === " ") start += 1
+  let end = value.length
+  while (end > start && value[end - 1] === " ") end -= 1
+
+  const parts: string[] = []
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029) {
+      parts.push(`\\u${code.toString(16).padStart(4, "0")}`)
+    } else if (ch === " " && (i < start || i >= end)) {
+      parts.push("\\u0020")
+    } else {
+      parts.push(ch)
+    }
+  }
+  const escaped = parts.join("")
+
+  let longestBackticks = 0
+  let run = 0
+  for (let i = 0; i < escaped.length; i += 1) {
+    if (escaped[i] === "`") {
+      run += 1
+      if (run > longestBackticks) longestBackticks = run
+    } else {
+      run = 0
+    }
+  }
+  const fence = "`".repeat(longestBackticks + 1)
+  const pad = escaped.startsWith("`") || escaped.endsWith("`") ? " " : ""
+  return `${fence}${pad}${escaped}${pad}${fence}`
+}
+
+export function persistenceRemediation(err: unknown): string {
+  if (err instanceof RunStoreError && err.code === "DATA_DIR_INSIDE_REPO") {
+    const destination = err.repositoryRoot
+      ? `an absolute path outside ${formatMarkdownLiteral(err.repositoryRoot)}`
+      : "an absolute path outside the target repository"
+    return `Set \`XDG_DATA_HOME\` to ${destination}, or set \`${ALLOW_INSIDE_REPO_ENV}=1\` to allow saving inside the repository.`
+  }
+  return "Set `XDG_DATA_HOME` to an absolute writable path without symlinked components (or unset it to use ~/.local/share), then retry."
+}
+
+export function renderSavedArtifactsSection(outcome: SavedArtifactsOutcome): string {
+  const lines = ["## Saved Artifacts", ""]
+  if (outcome.status === "saved") {
+    const { saved } = outcome
+    lines.push("- **Persisted:** yes")
+    lines.push(`- **Run ID:** ${webText(saved.runId)}`)
+    lines.push(`- **Run Directory:** ${formatMarkdownLiteral(saved.runDir)}`)
+    lines.push(`- **Report Markdown:** ${formatMarkdownLiteral(saved.paths.reportMd)}`)
+    lines.push(`- **Report JSON:** ${formatMarkdownLiteral(saved.paths.reportJson)}`)
+    lines.push(`- **Metadata JSON:** ${formatMarkdownLiteral(saved.paths.metaJson)}`)
+  } else {
+    lines.push("- **Persisted:** no")
+    lines.push(`- **Reason:** ${webText(outcome.reason)}`)
+    if (outcome.dataDir) {
+      lines.push(`- **Attempted Data Directory:** ${formatMarkdownLiteral(outcome.dataDir)}`)
+    }
+    if (outcome.repositoryRoot) {
+      lines.push(`- **Repository Root:** ${formatMarkdownLiteral(outcome.repositoryRoot)}`)
+    }
+    lines.push(`- **Remediation:** ${outcome.remediation}`)
+  }
+  return `${lines.join("\n")}\n`
+}
+
 export default {
   id: "opencode-deep-research",
   async setup(ctx: PluginSetupContext): Promise<void> {
@@ -352,7 +436,7 @@ export default {
           name: "deep_research",
           options: { codemode: { pinned: true } },
           description:
-            "Run a 5-phase adversarial deep web research workflow (Scope -> streaming Search/Fetch/Extract -> Rank & 3-Vote Verify -> Synthesize) with optional XDG report persistence.",
+            "Run a 5-phase adversarial deep web research workflow (Scope -> streaming Search/Fetch/Extract -> Rank & 3-Vote Verify -> Synthesize) with optional XDG report persistence and explicit artifact status.",
           input: strictInput(DEEP_RESEARCH_INPUT_SCHEMA),
           execute: async (input, context) => {
             const question =
@@ -449,6 +533,7 @@ export default {
               return { content: markdown }
             }
 
+            let artifactsSection: string
             try {
               const saved = saveResearchRun({
                 result,
@@ -473,25 +558,19 @@ export default {
                     ? ctx.location.directory
                     : undefined,
               })
-
-              return {
-                content:
-                  `${markdown}\n` +
-                  `## Saved Artifacts\n\n` +
-                  `- **Run ID:** ${saved.runId}\n` +
-                  `- **Run Directory:** ${saved.runDir}\n` +
-                  `- **Report Markdown:** ${saved.paths.reportMd}\n` +
-                  `- **Report JSON:** ${saved.paths.reportJson}\n` +
-                  `- **Metadata JSON:** ${saved.paths.metaJson}\n`,
-              }
+              artifactsSection = renderSavedArtifactsSection({ status: "saved", saved })
             } catch (err) {
               const reason = err instanceof Error ? err.message : String(err)
-              return {
-                content:
-                  `${markdown}\n` +
-                  `> Note: Could not persist research artifacts: ${webText(reason)}\n`,
-              }
+              artifactsSection = renderSavedArtifactsSection({
+                status: "failed",
+                reason,
+                remediation: persistenceRemediation(err),
+                dataDir: err instanceof RunStoreError ? err.dataDir : undefined,
+                repositoryRoot: err instanceof RunStoreError ? err.repositoryRoot : undefined,
+              })
             }
+
+            return { content: `${markdown}\n${artifactsSection}` }
           },
         })
       })

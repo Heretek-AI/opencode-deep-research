@@ -31,7 +31,7 @@ Call `deep_research` with:
 - `concurrency` (optional integer, 1–20): Override concurrent ephemeral worker sessions (default `6`, or `OPENCODE_DEEP_RESEARCH_CONCURRENCY`).
 - `workerModel` (optional `"providerID/modelId"`): Override model for Search, Fetch, and Verify worker sessions.
 - `synthesisModel` (optional `"providerID/modelId"`): Override model for Scope and Synthesize reasoner sessions.
-- `saveReport` (optional boolean, default `true`): Persist `REPORT.md`, `report.json`, and `meta.json` under `<XDG_DATA_HOME>/opencode/deep-research/runs/<runId>/`.
+- `saveReport` (optional boolean, default `true`): Persist `REPORT.md`, `report.json`, and `meta.json` under `<XDG_DATA_HOME>/opencode/deep-research/runs/<runId>/`. Failures are reported under `## Saved Artifacts` with `Persisted: no`.
 - `keepSessions` (optional boolean, default `false`): Keep ephemeral worker sessions instead of deleting them in `finally` (debugging only).
 
 ## Output Handling Rules
@@ -39,4 +39,4 @@ Call `deep_research` with:
 1. Present the synthesized Executive Summary, numbered Findings (with confidence levels, vote tallies, and source URLs), Caveats, Open Questions, Refuted Claims, and Unverified Claims (if any) faithfully from the `deep_research` tool output.
 2. Never invent citations, fabricate vote counts, or promote refuted/unverified claims as confirmed findings.
 3. If `deep_research` reports infrastructure errors (rate limits / API errors causing unverified panels) or raw-claim salvage (synthesis failure), surface that status explicitly and include the salvaged/unverified details returned by the tool.
-4. When `saveReport` is enabled, include the persisted `REPORT.md` and run directory paths returned by `deep_research` in your final response.
+4. When `saveReport` is enabled, inspect the `## Saved Artifacts` section returned by `deep_research`. If `Persisted:` is `yes`, include the persisted `REPORT.md` and run directory paths in your final response. If `Persisted:` is `no`, tell the user the report was not saved and surface the `Reason` and `Remediation`; never claim artifact paths exist or were written.
