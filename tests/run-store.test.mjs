@@ -30,10 +30,12 @@ import {
 
 function withTempXdg(fn) {
   const prev = process.env.XDG_DATA_HOME
-  const base = mkdtempSync(join(tmpdir(), "opencode-dr-test-"))
+  const prevAllowInsideRepo = process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "opencode-dr-test-")))
   const xdg = join(base, "xdg-data")
   mkdirSync(xdg, { recursive: true })
   process.env.XDG_DATA_HOME = xdg
+  delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
   return Promise.resolve()
     .then(() => fn({ base, xdg }))
     .finally(() => {
@@ -41,6 +43,11 @@ function withTempXdg(fn) {
         delete process.env.XDG_DATA_HOME
       } else {
         process.env.XDG_DATA_HOME = prev
+      }
+      if (prevAllowInsideRepo === undefined) {
+        delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
+      } else {
+        process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = prevAllowInsideRepo
       }
       rmSync(base, { recursive: true, force: true })
     })
@@ -288,43 +295,37 @@ test("saveResearchRun refuses XDG_DATA_HOME inside rootDir before creating any d
 })
 
 test("saveResearchRun allows inside-repository persistence only with explicit env override", async () => {
-  const prevAllow = process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
-  try {
-    await withTempXdg(async ({ base }) => {
-      const repoDir = join(base, "repo")
-      mkdirSync(join(repoDir, ".git"), { recursive: true })
-      process.env.XDG_DATA_HOME = join(repoDir, "xdg")
+  await withTempXdg(async ({ base }) => {
+    const repoDir = join(base, "repo")
+    mkdirSync(join(repoDir, ".git"), { recursive: true })
+    process.env.XDG_DATA_HOME = join(repoDir, "xdg")
 
-      const output = sampleOutput()
-      const options = {
-        result: output,
-        markdown: renderMarkdownReport(output),
-        meta: {
-          question: output.question,
-          createdAt: "2026-12-25T20:00:00.000Z",
-          depth: "quick",
-          config: {},
-        },
-        rootDir: repoDir,
-      }
+    const output = sampleOutput()
+    const options = {
+      result: output,
+      markdown: renderMarkdownReport(output),
+      meta: {
+        question: output.question,
+        createdAt: "2026-12-25T20:00:00.000Z",
+        depth: "quick",
+        config: {},
+      },
+      rootDir: repoDir,
+    }
 
-      for (const value of ["", "0", "false", "no"]) {
-        process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = value
-        assert.throws(() => saveResearchRun(options), /inside the target repository/)
-      }
+    for (const value of ["", "0", "false", "no"]) {
+      process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = value
+      assert.throws(() => saveResearchRun(options), /inside the target repository/)
+    }
 
-      for (const value of ["1", " true "]) {
-        process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = value
-        const saved = saveResearchRun(options)
-        assert.equal(existsSync(saved.paths.reportMd), true)
-        assert.equal(existsSync(saved.paths.reportJson), true)
-        assert.equal(existsSync(saved.paths.metaJson), true)
-      }
-    })
-  } finally {
-    if (prevAllow === undefined) delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
-    else process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = prevAllow
-  }
+    for (const value of ["1", " true "]) {
+      process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = value
+      const saved = saveResearchRun(options)
+      assert.equal(existsSync(saved.paths.reportMd), true)
+      assert.equal(existsSync(saved.paths.reportJson), true)
+      assert.equal(existsSync(saved.paths.metaJson), true)
+    }
+  })
 })
 
 test("run-store refuses symlinked directories and hardlinked artifacts (nlink > 1) and rejects traversal", async () => {

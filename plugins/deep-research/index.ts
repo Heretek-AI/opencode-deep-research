@@ -307,10 +307,26 @@ export type SavedArtifactsOutcome =
       repositoryRoot?: string
     }
 
+function formatMarkdownLiteral(value: string): string {
+  const escaped = value
+    .replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (ch) => {
+      return `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
+    })
+    .replace(/^ +/, (spaces) => "\\u0020".repeat(spaces.length))
+    .replace(/ +$/, (spaces) => "\\u0020".repeat(spaces.length))
+  let longestBackticks = 0
+  for (const match of escaped.matchAll(/`+/g)) {
+    longestBackticks = Math.max(longestBackticks, match[0].length)
+  }
+  const fence = "`".repeat(longestBackticks + 1)
+  const pad = escaped.startsWith("`") || escaped.endsWith("`") ? " " : ""
+  return `${fence}${pad}${escaped}${pad}${fence}`
+}
+
 export function persistenceRemediation(err: unknown): string {
   if (err instanceof RunStoreError && err.code === "DATA_DIR_INSIDE_REPO") {
     const destination = err.repositoryRoot
-      ? `an absolute path outside \`${webText(err.repositoryRoot)}\``
+      ? `an absolute path outside ${formatMarkdownLiteral(err.repositoryRoot)}`
       : "an absolute path outside the target repository"
     return `Set \`XDG_DATA_HOME\` to ${destination}, or set \`${ALLOW_INSIDE_REPO_ENV}=1\` to allow saving inside the repository.`
   }
@@ -323,20 +339,20 @@ export function renderSavedArtifactsSection(outcome: SavedArtifactsOutcome): str
     const { saved } = outcome
     lines.push("- **Persisted:** yes")
     lines.push(`- **Run ID:** ${webText(saved.runId)}`)
-    lines.push(`- **Run Directory:** ${webText(saved.runDir)}`)
-    lines.push(`- **Report Markdown:** ${webText(saved.paths.reportMd)}`)
-    lines.push(`- **Report JSON:** ${webText(saved.paths.reportJson)}`)
-    lines.push(`- **Metadata JSON:** ${webText(saved.paths.metaJson)}`)
+    lines.push(`- **Run Directory:** ${formatMarkdownLiteral(saved.runDir)}`)
+    lines.push(`- **Report Markdown:** ${formatMarkdownLiteral(saved.paths.reportMd)}`)
+    lines.push(`- **Report JSON:** ${formatMarkdownLiteral(saved.paths.reportJson)}`)
+    lines.push(`- **Metadata JSON:** ${formatMarkdownLiteral(saved.paths.metaJson)}`)
   } else {
     lines.push("- **Persisted:** no")
     lines.push(`- **Reason:** ${webText(outcome.reason)}`)
     if (outcome.dataDir) {
-      lines.push(`- **Attempted Data Directory:** ${webText(outcome.dataDir)}`)
+      lines.push(`- **Attempted Data Directory:** ${formatMarkdownLiteral(outcome.dataDir)}`)
     }
     if (outcome.repositoryRoot) {
-      lines.push(`- **Repository Root:** ${webText(outcome.repositoryRoot)}`)
+      lines.push(`- **Repository Root:** ${formatMarkdownLiteral(outcome.repositoryRoot)}`)
     }
-    lines.push(`- **Remediation:** ${webText(outcome.remediation)}`)
+    lines.push(`- **Remediation:** ${outcome.remediation}`)
   }
   return `${lines.join("\n")}\n`
 }
