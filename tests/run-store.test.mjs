@@ -1,9 +1,13 @@
 import assert from "node:assert/strict"
 import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   statSync,
@@ -123,11 +127,26 @@ test("saveResearchRun persists REPORT.md, report.json, meta.json with strict mod
     })
 
     assert.equal(statSync(saved.runDir).mode & 0o777, 0o700)
-    assert.equal(statSync(saved.paths.reportMd).mode & 0o777, 0o600)
-    assert.equal(statSync(saved.paths.reportJson).mode & 0o777, 0o600)
-    assert.equal(statSync(saved.paths.metaJson).mode & 0o777, 0o600)
 
-    const savedMeta = JSON.parse(readFileSync(saved.paths.metaJson, "utf8"))
+    // Read and stat each artifact through one descriptor to avoid TOCTOU races.
+    const readArtifact = (filePath) => {
+      const fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0))
+      try {
+        const st = fstatSync(fd)
+        assert.equal(st.isFile(), true)
+        return { mode: st.mode & 0o777, content: readFileSync(fd, "utf8") }
+      } finally {
+        closeSync(fd)
+      }
+    }
+    const reportMd = readArtifact(saved.paths.reportMd)
+    const reportJson = readArtifact(saved.paths.reportJson)
+    const metaArtifact = readArtifact(saved.paths.metaJson)
+    assert.equal(reportMd.mode, 0o600)
+    assert.equal(reportJson.mode, 0o600)
+    assert.equal(metaArtifact.mode, 0o600)
+
+    const savedMeta = JSON.parse(metaArtifact.content)
     assert.equal(savedMeta.runId, saved.runId)
     assert.equal(savedMeta.depth, "quick")
 
