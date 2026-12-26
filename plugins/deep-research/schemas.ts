@@ -538,16 +538,15 @@ export function extractJsonFromText(
     }
   }
 
-  // Single-pass stack scan for balanced JSON candidates. Prose such as
-  // citations ("See [1]") or an unclosed bracket ("Note [fig 1: {...}") must
-  // not mask a real JSON object later in the response, while long runs of
-  // unmatched brackets stay linear-time. Prefer top-level object candidates,
-  // then top-level arrays, then candidates nested inside unclosed brackets.
-  type Candidate = { start: number; value: unknown }
+  // Single-pass stack scan for balanced JSON candidates. Only plausible JSON
+  // bracket starts are pushed, so prose quotes/brackets (e.g. `The 12" model`,
+  // `See [1]`, `Note [fig:`) do not corrupt string state, and long runs of
+  // unmatched brackets stay linear-time. Preference order: top-level objects,
+  // recoverable nested objects, top-level arrays, recoverable nested arrays.
+  type Candidate = { ch: "{" | "["; start: number; end: number; value: unknown }
   const stack: Array<{ ch: "{" | "["; start: number }> = []
   const nested: Array<{ ch: "{" | "["; start: number; end: number }> = []
-  let topObject: Candidate | undefined
-  let topArray: Candidate | undefined
+  const topValues: Candidate[] = []
   let inString = false
   let escaped = false
 
@@ -565,12 +564,14 @@ export function extractJsonFromText(
     }
 
     if (ch === '"') {
-      inString = true
+      if (stack.length > 0) inString = true
       continue
     }
 
     if (ch === "{" || ch === "[") {
-      stack.push({ ch, start: i })
+      if (looksLikeJsonStart(trimmed, i)) {
+        stack.push({ ch, start: i })
+      }
       continue
     }
 
@@ -581,14 +582,12 @@ export function extractJsonFromText(
       if (!entry) continue
       if (stack.length === 0) {
         try {
-          const value = JSON.parse(trimmed.slice(entry.start, i + 1))
-          if (entry.ch === "{") {
-            if (!topObject || entry.start < topObject.start) {
-              topObject = { start: entry.start, value }
-            }
-          } else if (!topArray || entry.start < topArray.start) {
-            topArray = { start: entry.start, value }
-          }
+          topValues.push({
+            ch: entry.ch,
+            start: entry.start,
+            end: i + 1,
+            value: JSON.parse(trimmed.slice(entry.start, i + 1)),
+          })
         } catch {
           // Not valid JSON; keep scanning for other candidates.
         }
@@ -598,37 +597,77 @@ export function extractJsonFromText(
     }
   }
 
-  if (topObject) {
-    return { ok: true, value: topObject.value }
-  }
-  if (topArray) {
-    return { ok: true, value: topArray.value }
+  const byStart = (a: { start: number }, b: { start: number }): number => a.start - b.start
+
+  const topObjects = topValues.filter((c) => c.ch === "{").sort(byStart)
+  if (topObjects.length > 0) {
+    return { ok: true, value: topObjects[0].value }
   }
 
-  if (nested.length > 0) {
-    nested.sort((a, b) => a.start - b.start)
-    let nestedArray: unknown
-    let foundNestedArray = false
-    for (const candidate of nested) {
-      try {
-        const value = JSON.parse(trimmed.slice(candidate.start, candidate.end))
-        if (candidate.ch === "{") {
-          return { ok: true, value }
-        }
-        if (!foundNestedArray) {
-          nestedArray = value
-          foundNestedArray = true
-        }
-      } catch {
-        // Keep trying other nested candidates.
-      }
+  const coveredByTopValue = (c: { start: number; end: number }): boolean =>
+    topValues.some((t) => t.start <= c.start && c.end <= t.end)
+
+  const nestedObjects = nested.filter((c) => c.ch === "{" && !coveredByTopValue(c)).sort(byStart)
+  const nestedArrays = nested.filter((c) => c.ch === "[" && !coveredByTopValue(c)).sort(byStart)
+
+  // Bound total JSON.parse work for recovered nested candidates.
+  let parseBudget = 1_000_000
+  const parseWithBudget = (
+    c: { start: number; end: number },
+  ): { ok: true; value: unknown } | { ok: false } => {
+    const size = c.end - c.start
+    if (parseBudget <= 0 || size > parseBudget) {
+      parseBudget = 0
+      return { ok: false }
     }
-    if (foundNestedArray) {
-      return { ok: true, value: nestedArray }
+    parseBudget -= size
+    try {
+      return { ok: true, value: JSON.parse(trimmed.slice(c.start, c.end)) }
+    } catch {
+      return { ok: false }
     }
+  }
+
+  for (const candidate of nestedObjects) {
+    if (parseBudget <= 0) break
+    const parsed = parseWithBudget(candidate)
+    if (parsed.ok) return { ok: true, value: parsed.value }
+  }
+
+  const topArrays = topValues.filter((c) => c.ch === "[").sort(byStart)
+  if (topArrays.length > 0) {
+    return { ok: true, value: topArrays[0].value }
+  }
+
+  for (const candidate of nestedArrays) {
+    if (parseBudget <= 0) break
+    const parsed = parseWithBudget(candidate)
+    if (parsed.ok) return { ok: true, value: parsed.value }
   }
 
   return { ok: false, error: "No valid JSON object or array found in text." }
+}
+
+function looksLikeJsonStart(text: string, index: number): boolean {
+  const opener = text[index]
+  let i = index + 1
+  while (i < text.length) {
+    const c = text[i]
+    if (c === " " || c === "\t" || c === "\n" || c === "\r") {
+      i++
+      continue
+    }
+    break
+  }
+  if (i >= text.length) return false
+  const next = text[i]
+  if (opener === "{") return next === "}" || next === '"'
+  if (next === "]" || next === "{" || next === "[" || next === '"') return true
+  if (next === "-" || (next >= "0" && next <= "9")) return true
+  if (next === "t") return text.startsWith("true", i)
+  if (next === "f") return text.startsWith("false", i)
+  if (next === "n") return text.startsWith("null", i)
+  return false
 }
 
 function assertSupportedKeywordsAndMeta(schema: SchemaNode, path: Array<string | number>): void {

@@ -254,26 +254,30 @@ test("run-store refuses symlinked directories and hardlinked artifacts (nlink > 
 test("resolveResearchRun and listResearchRuns reject runs with missing artifacts", async () => {
   await withTempXdg(async () => {
     const output = sampleOutput()
-    const saved = saveResearchRun({
-      result: output,
-      markdown: renderMarkdownReport(output),
-      meta: {
-        question: output.question,
-        createdAt: "2026-12-25T20:00:00.000Z",
-        depth: "quick",
-        config: {},
-      },
-    })
+    const createCompleteRun = () =>
+      saveResearchRun({
+        result: output,
+        markdown: renderMarkdownReport(output),
+        meta: {
+          question: output.question,
+          createdAt: "2026-12-25T20:00:00.000Z",
+          depth: "quick",
+          config: {},
+        },
+      })
 
-    assert.equal(resolveResearchRun(saved.runId).runId, saved.runId)
+    // Test each artifact independently so another missing file cannot satisfy the rejection.
+    for (const artifactKey of ["metaJson", "reportJson", "reportMd"]) {
+      const saved = createCompleteRun()
+      assert.equal(resolveResearchRun(saved.runId).runId, saved.runId)
 
-    rmSync(saved.paths.metaJson)
-    assert.throws(() => resolveResearchRun(saved.runId), /missing artifact/)
-    assert.deepEqual(listResearchRuns(), [])
-
-    rmSync(saved.paths.reportJson)
-    assert.throws(() => resolveResearchRun(saved.runId), /missing artifact/)
-    assert.deepEqual(listResearchRuns(), [])
+      rmSync(saved.paths[artifactKey])
+      assert.throws(() => resolveResearchRun(saved.runId), /missing artifact/)
+      assert.equal(
+        listResearchRuns().some((run) => run.runId === saved.runId),
+        false,
+      )
+    }
   })
 })
 

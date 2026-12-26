@@ -175,6 +175,34 @@ test("extractJsonFromText ignores prose bracket runs and recovers a trailing JSO
   })
 })
 
+test("extractJsonFromText handles prose quotes and prefers recovered objects over citation arrays", () => {
+  assert.deepEqual(extractJsonFromText('The 12" model: {"results":[]}'), {
+    ok: true,
+    value: { results: [] },
+  })
+  assert.deepEqual(extractJsonFromText('See [1]. Note [fig: {"results":[]}'), {
+    ok: true,
+    value: { results: [] },
+  })
+  // A valid standalone array containing objects must still be returned as the array.
+  assert.deepEqual(extractJsonFromText('prefix [{"a":1}] suffix'), {
+    ok: true,
+    value: [{ a: 1 }],
+  })
+})
+
+test("extractJsonFromText bounds nested candidate parsing work", () => {
+  const nested = "[" + "[".repeat(6000) + "]".repeat(6000)
+  const started = performance.now()
+  const result = extractJsonFromText(nested)
+  const elapsedMs = performance.now() - started
+  assert.equal(result.ok, true)
+  assert.ok(
+    elapsedMs < 250,
+    `expected bounded nested parsing (<250ms), took ${elapsedMs.toFixed(1)}ms`,
+  )
+})
+
 test("extractJsonFromText scans long malformed bracket runs in linear time", () => {
   const malformed = "[".repeat(16000) + ' {"angles":[{"label":"a","query":"q"}]}'
   const started = performance.now()
