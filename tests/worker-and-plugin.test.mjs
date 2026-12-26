@@ -882,7 +882,7 @@ test("renderSavedArtifactsSection preserves filesystem characters in paths and k
   assert.ok(saved.includes("\u0060tick\u0060"))
   assert.ok(saved.includes("\\u000a## Injected"))
   assert.equal(saved.split("\n").some((line) => line.startsWith("## Injected")), false)
-  assert.equal(extractArtifactPath(saved, "Run Directory"), oddPath.replace("\n", "\\u000a"))
+  assert.equal(extractArtifactPath(saved, "Run Directory"), oddPath.replaceAll("\n", "\\u000a"))
 
   const refusal = new RunStoreError(
     `run-store: refused data directory "${oddPath}" located inside the target repository "${oddPath}"`,

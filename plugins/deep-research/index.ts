@@ -308,15 +308,34 @@ export type SavedArtifactsOutcome =
     }
 
 function formatMarkdownLiteral(value: string): string {
-  const escaped = value
-    .replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, (ch) => {
-      return `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`
-    })
-    .replace(/^ +/, (spaces) => "\\u0020".repeat(spaces.length))
-    .replace(/ +$/, (spaces) => "\\u0020".repeat(spaces.length))
+  let start = 0
+  while (start < value.length && value[start] === " ") start += 1
+  let end = value.length
+  while (end > start && value[end - 1] === " ") end -= 1
+
+  const parts: string[] = []
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f || code === 0x2028 || code === 0x2029) {
+      parts.push(`\\u${code.toString(16).padStart(4, "0")}`)
+    } else if (ch === " " && (i < start || i >= end)) {
+      parts.push("\\u0020")
+    } else {
+      parts.push(ch)
+    }
+  }
+  const escaped = parts.join("")
+
   let longestBackticks = 0
-  for (const match of escaped.matchAll(/`+/g)) {
-    longestBackticks = Math.max(longestBackticks, match[0].length)
+  let run = 0
+  for (let i = 0; i < escaped.length; i += 1) {
+    if (escaped[i] === "`") {
+      run += 1
+      if (run > longestBackticks) longestBackticks = run
+    } else {
+      run = 0
+    }
   }
   const fence = "`".repeat(longestBackticks + 1)
   const pad = escaped.startsWith("`") || escaped.endsWith("`") ? " " : ""
