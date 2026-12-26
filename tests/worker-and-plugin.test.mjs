@@ -1,5 +1,13 @@
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -496,6 +504,7 @@ test("plugin setup registers agents (replacing permissions), skill, deep_researc
   mkdirSync(workspaceDir, { recursive: true })
   const xdgDir = join(tmpRoot, "xdg")
   const prevXdg = process.env.XDG_DATA_HOME
+  const prevAllowInsideRepo = process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
 
   const { ctx, calls } = createMockSessionHarness({
     callerSession: {
@@ -728,6 +737,7 @@ test("plugin setup registers agents (replacing permissions), skill, deep_researc
     assert.deepEqual(Object.keys(res), ["content"])
     assert.match(res.content, /Protocol X provides linearizable reads/)
     assert.match(res.content, /Saved Artifacts/)
+    assert.match(res.content, /\*\*Persisted:\*\* yes/)
     assert.ok(progressEvents.some((e) => e.phase === "Scope"))
     assert.ok(progressEvents.some((e) => e.phase === "Verify"))
     assert.ok(progressEvents.some((e) => e.phase === "Synthesize"))
@@ -737,6 +747,75 @@ test("plugin setup registers agents (replacing permissions), skill, deep_researc
     const reportPath = reportPathMatch[1].trim()
     assert.equal(existsSync(reportPath), true)
     assert.match(readFileSync(reportPath, "utf8"), /# Deep Research Report/)
+
+    // Persistence refusal reports a structured failing outcome with remediation
+    mkdirSync(join(workspaceDir, ".git"), { recursive: true })
+    const insideWorkspaceXdg = join(workspaceDir, "xdg")
+    process.env.XDG_DATA_HOME = insideWorkspaceXdg
+    const refusedRes = await tool.execute(
+      { question: "How does Protocol X work?", depth: "quick" },
+      { sessionID: "root-session-1" },
+    )
+    assert.deepEqual(Object.keys(refusedRes), ["content"])
+    assert.match(refusedRes.content, /Protocol X provides linearizable reads/)
+    assert.match(refusedRes.content, /## Saved Artifacts/)
+    assert.match(refusedRes.content, /\*\*Persisted:\*\* no/)
+    assert.match(refusedRes.content, /\*\*Reason:\*\*.*inside the target repository/)
+    assert.ok(
+      refusedRes.content.includes(
+        `- **Attempted Data Directory:** ${join(
+          realpathSync(workspaceDir),
+          "xdg",
+          "opencode",
+          "deep-research",
+        )}`,
+      ),
+    )
+    assert.ok(
+      refusedRes.content.includes(`- **Repository Root:** ${realpathSync(workspaceDir)}`),
+    )
+    assert.match(
+      refusedRes.content,
+      /\*\*Remediation:\*\*.*XDG_DATA_HOME.*OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO=1/,
+    )
+    assert.doesNotMatch(refusedRes.content, /Could not persist/)
+    assert.equal(existsSync(insideWorkspaceXdg), false)
+
+    // Explicit env override allows persistence inside the repository
+    process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = "1"
+    const overrideRes = await tool.execute(
+      { question: "How does Protocol X work?", depth: "quick" },
+      { sessionID: "root-session-1" },
+    )
+    assert.match(overrideRes.content, /\*\*Persisted:\*\* yes/)
+    const overridePathMatch = overrideRes.content.match(/\*\*Report Markdown:\*\* (.+)/)
+    assert.ok(overridePathMatch)
+    assert.equal(existsSync(overridePathMatch[1].trim()), true)
+    assert.ok(
+      overridePathMatch[1].trim().startsWith(
+        join(insideWorkspaceXdg, "opencode", "deep-research", "runs"),
+      ),
+    )
+
+    // Non-repository persistence failures use the same structured section
+    if (prevAllowInsideRepo === undefined) delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
+    else process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = prevAllowInsideRepo
+    const symlinkTarget = join(tmpRoot, "symlink-target")
+    const poisonedXdg = join(tmpRoot, "poisoned-xdg")
+    mkdirSync(symlinkTarget, { recursive: true })
+    mkdirSync(poisonedXdg, { recursive: true })
+    symlinkSync(symlinkTarget, join(poisonedXdg, "opencode"))
+    process.env.XDG_DATA_HOME = poisonedXdg
+    const symlinkRefusedRes = await tool.execute(
+      { question: "How does Protocol X work?", depth: "quick" },
+      { sessionID: "root-session-1" },
+    )
+    assert.match(symlinkRefusedRes.content, /## Saved Artifacts/)
+    assert.match(symlinkRefusedRes.content, /\*\*Persisted:\*\* no/)
+    assert.match(symlinkRefusedRes.content, /\*\*Reason:\*\*.*symlink/)
+    assert.match(symlinkRefusedRes.content, /\*\*Remediation:\*\*.*XDG_DATA_HOME/)
+    assert.doesNotMatch(symlinkRefusedRes.content, /\*\*Attempted Data Directory:\*\*/)
+    process.env.XDG_DATA_HOME = xdgDir
 
     // saveReport: false skips persistence
     const noSaveRes = await tool.execute(
@@ -765,6 +844,8 @@ test("plugin setup registers agents (replacing permissions), skill, deep_researc
   } finally {
     if (prevXdg === undefined) delete process.env.XDG_DATA_HOME
     else process.env.XDG_DATA_HOME = prevXdg
+    if (prevAllowInsideRepo === undefined) delete process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO
+    else process.env.OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO = prevAllowInsideRepo
     rmSync(tmpRoot, { recursive: true, force: true })
   }
 })

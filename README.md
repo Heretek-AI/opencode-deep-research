@@ -79,7 +79,7 @@ The plugin registers the `deep-research` namespace, the `deep-research` skill (`
 | `concurrency` | `integer` (1–20) | `6` | Override max concurrent ephemeral worker sessions (`OPENCODE_DEEP_RESEARCH_CONCURRENCY` fallback). |
 | `workerModel` | `string` (`providerID/modelId`) | Caller model | Override model for `Search`, `Fetch`, and `Verify` workers. |
 | `synthesisModel` | `string` (`providerID/modelId`) | Caller model | Override model for `Scope` and `Synthesize` reasoners. |
-| `saveReport` | `boolean` | `true` | Persist `REPORT.md`, `report.json`, and `meta.json` to the XDG run store. |
+| `saveReport` | `boolean` | `true` | Persist `REPORT.md`, `report.json`, and `meta.json` to the XDG run store. Failures are reported under `## Saved Artifacts` with `Persisted: no` and remediation guidance. |
 | `keepSessions` | `boolean` | `false` | Keep ephemeral worker sessions after completion instead of deleting them in `finally`. |
 
 #### Depth Presets
@@ -99,7 +99,7 @@ The plugin registers the `deep-research` namespace, the `deep-research` skill (`
 
 ## XDG Artifact Persistence
 
-When `saveReport` is enabled (the default), each completed run is written atomically outside your project workspace under:
+When `saveReport` is enabled (the default), each completed run is written atomically under:
 
 ```text
 <XDG_DATA_HOME>/opencode/deep-research/runs/<runId>/
@@ -109,12 +109,16 @@ When `saveReport` is enabled (the default), each completed run is written atomic
 ```
 
 - If `XDG_DATA_HOME` is unset, it defaults to `~/.local/share` (`join(homedir(), ".local", "share")`). Relative `XDG_DATA_HOME` values are rejected.
+- **Repository guard:** persistence is refused when the resolved run store would be inside the session's detected Git repository. The plugin walks up from the session directory looking for a `.git` file or directory (covering worktrees and submodules). Non-repository session directories, such as a `$HOME` without a `.git` entry, are not treated as repositories, so the default XDG location still works.
+- **Artifact status:** every tool result that attempts persistence ends with a `## Saved Artifacts` section. Success includes `- **Persisted:** yes` plus the run ID and paths. Refusal includes `- **Persisted:** no`, the sanitized `Reason`, `Attempted Data Directory` and `Repository Root` when known, and `Remediation`. `saveReport: false` returns the report without a `## Saved Artifacts` section.
+- **Opt-in override:** set `OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO=1` (or `true`) to allow saving inside the detected repository; all other run-store protections (symlink, hardlink, containment, and mode checks) still apply.
 - Directory creation walks component-by-component with `lstatSync` (no symlinks), `realpathSync.native` containment verification, `0o700` directory modes, `O_NOFOLLOW` + `fstatSync` + `0o600` temp file creation, and atomic rename.
 
 ## Environment Variables
 
 - `OPENCODE_DEEP_RESEARCH_DISABLED`: Set to `1` or `true` to disable plugin setup completely (no agents, skills, tools, or commands registered).
 - `OPENCODE_DEEP_RESEARCH_CONCURRENCY`: Default worker concurrency. Finite numeric values are truncated and clamped to `1`–`20`; unset, empty, or non-finite values fall back to `6`. Used when `concurrency` is not passed in tool input.
+- `OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO`: Set to `1` or `true` to bypass only the repository containment refusal in the XDG run store. Symlink, hardlink, path-containment, and file-mode protections remain enforced.
 
 ## Requirements & Testing
 
