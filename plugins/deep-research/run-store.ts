@@ -27,6 +27,34 @@ export const RUN_FILES = Object.freeze({
   metaJson: "meta.json",
 })
 
+export const ALLOW_INSIDE_REPO_ENV = "OPENCODE_DEEP_RESEARCH_ALLOW_INSIDE_REPO"
+
+export type RunStoreErrorCode = "DATA_DIR_INSIDE_REPO"
+
+export class RunStoreError extends Error {
+  readonly code: RunStoreErrorCode
+  readonly dataDir?: string
+  readonly repositoryRoot?: string
+  readonly sessionDir?: string
+
+  constructor(
+    message: string,
+    details: {
+      code: RunStoreErrorCode
+      dataDir?: string
+      repositoryRoot?: string
+      sessionDir?: string
+    },
+  ) {
+    super(message)
+    this.name = "RunStoreError"
+    this.code = details.code
+    this.dataDir = details.dataDir
+    this.repositoryRoot = details.repositoryRoot
+    this.sessionDir = details.sessionDir
+  }
+}
+
 export type RunMeta = {
   runId?: string
   question: string
@@ -88,6 +116,41 @@ function lstatOrNull(target: string): ReturnType<typeof lstatSync> | undefined {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined
     throw err
   }
+}
+
+function allowInsideRepository(): boolean {
+  const raw = String(process.env[ALLOW_INSIDE_REPO_ENV] ?? "")
+    .trim()
+    .toLowerCase()
+  return raw === "1" || raw === "true"
+}
+
+function findRepositoryRoot(startDir: string): string | undefined {
+  let current = realpathAllowMissing(resolve(startDir))
+  for (;;) {
+    if (lstatOrNull(join(current, ".git"))) {
+      return current
+    }
+    const parent = dirname(current)
+    if (parent === current) return undefined
+    current = parent
+  }
+}
+
+function insideRepoError(
+  dataDir: string,
+  repositoryRoot: string,
+  sessionDir: string | undefined,
+): RunStoreError {
+  return new RunStoreError(
+    `run-store: refused data directory "${dataDir}" located inside the target repository "${repositoryRoot}"`,
+    {
+      code: "DATA_DIR_INSIDE_REPO",
+      dataDir,
+      repositoryRoot,
+      sessionDir,
+    },
+  )
 }
 
 function xdgDataBase(): string {
@@ -311,18 +374,21 @@ export function saveResearchRun(options: {
   const dataDir = join(base, "opencode", "deep-research")
   const runsDir = join(dataDir, "runs")
 
-  let realRoot: string | undefined
-  if (typeof options.rootDir === "string" && options.rootDir.length > 0) {
-    realRoot = realpathAllowMissing(options.rootDir)
-    if (isWithin(realpathAllowMissing(dataDir), realRoot)) {
-      throw new Error("run-store: refused data directory located inside the target repository")
-    }
+  const sessionDir =
+    typeof options.rootDir === "string" && options.rootDir.length > 0
+      ? resolve(options.rootDir)
+      : undefined
+  const repositoryRoot =
+    sessionDir && !allowInsideRepository() ? findRepositoryRoot(sessionDir) : undefined
+
+  if (repositoryRoot && isWithin(realpathAllowMissing(dataDir), repositoryRoot)) {
+    throw insideRepoError(realpathAllowMissing(dataDir), repositoryRoot, sessionDir)
   }
 
   const { realData, realRuns } = ensureSegmentBySegment(base, dataDir, runsDir)
 
-  if (realRoot && (isWithin(realData, realRoot) || isWithin(realRuns, realRoot))) {
-    throw new Error("run-store: refused data directory located inside the target repository")
+  if (repositoryRoot && (isWithin(realData, repositoryRoot) || isWithin(realRuns, repositoryRoot))) {
+    throw insideRepoError(realData, repositoryRoot, sessionDir)
   }
 
   let runId = ""
